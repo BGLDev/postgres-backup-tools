@@ -1,5 +1,4 @@
 #!/bin/bash
-
 # --- ANSI COLOR CODES ---
 RED='\033[0;31m'
 GREEN='\033[0;32m'
@@ -8,15 +7,96 @@ CYAN='\033[0;36m'
 MAGENTA='\033[0;35m'
 NC='\033[0m' # No Color (reset color)
 
-# --- LOAD CONFIGURATION (.env) ---
-ENV_FILE="$(dirname "${BASH_SOURCE[0]}")/.env"
+# --- SCRIPT RELATIVE PATH ---
+# Determine the directory where this script is located (for portability).
+SCRIPT_DIR="$( cd "$( dirname "${BASH_SOURCE[0]}" )" &> /dev/null && pwd )"
 
-if [ -f "$ENV_FILE" ]; then
-    # Load variables from .env
-    source "$ENV_FILE"
-else
-    echo -e "${YELLOW}⚠️  Warning: Configuration file '.env' not found. Using all default values.${NC}"
-fi
+# --- CONFIGURATION SOURCE ---
+ENV_JSON_FILE="$SCRIPT_DIR/environments.json"
+
+# Function to load environment variables for the selected project from
+# environments.json (single file, one JSON object per environment).
+select_environment() {
+    if [ ! -f "$ENV_JSON_FILE" ]; then
+        echo -e "${YELLOW}⚠️   '$(basename "$ENV_JSON_FILE")' not found. Using default values.${NC}"
+        return
+    fi
+
+    local json_output
+    json_output=$(python3 -c "
+import json, sys
+with open(sys.argv[1]) as f:
+    data = json.load(f)
+for k, v in data.items():
+    if v.get('ALLOW_RESTORE', True):
+        print(k)
+" "$ENV_JSON_FILE" 2>&1)
+
+    if [ $? -ne 0 ]; then
+        echo -e "${RED}❌  Fatal ERROR:${NC} '$(basename "$ENV_JSON_FILE")' is not valid JSON."
+        echo -e "$json_output"
+        exit 1
+    fi
+
+    local envs=()
+    while IFS= read -r line; do
+        [ -n "$line" ] && envs+=("$line")
+    done <<< "$json_output"
+
+    if [ ${#envs[@]} -eq 0 ]; then
+        echo -e "${RED}❌  No environments enabled for restore in '$(basename "$ENV_JSON_FILE")' (all are marked ALLOW_RESTORE: false, or none are defined).${NC}"
+        exit 1
+    fi
+
+    local selected_env
+    if [ ${#envs[@]} -eq 1 ]; then
+        selected_env="${envs[0]}"
+        echo -e "${CYAN}⚙️   Using environment: ${MAGENTA}$selected_env${NC}"
+    else
+        echo -e "${CYAN}⚙️   Available environments:${NC}"
+        local i=1
+        for e in "${envs[@]}"; do
+            echo -e "   ${MAGENTA}$i)${NC} $e"
+            i=$((i+1))
+        done
+
+        local choice
+        read -p "$(echo -e "${CYAN}Select environment number: ${NC}")" choice
+
+        if ! [[ "$choice" =~ ^[0-9]+$ ]] || [ "$choice" -lt 1 ] || [ "$choice" -gt ${#envs[@]} ]; then
+            echo -e "${RED}❌  Invalid selection.${NC}"
+            exit 1
+        fi
+
+        selected_env="${envs[$((choice-1))]}"
+    fi
+
+    local exports
+    exports=$(python3 -c "
+import json, re, sys
+with open(sys.argv[1]) as f:
+    data = json.load(f)
+env = data.get(sys.argv[2], {})
+for k, v in env.items():
+    if k == 'ALLOW_RESTORE' or v is None:
+        continue
+    if not re.match(r'^[A-Za-z_][A-Za-z0-9_]*\$', k):
+        print(f'Invalid variable name: {k}', file=sys.stderr)
+        sys.exit(1)
+    v = str(v).replace(\"'\", \"'\\\\''\")
+    print(f\"export {k}='{v}'\")
+" "$ENV_JSON_FILE" "$selected_env")
+
+    if [ $? -ne 0 ]; then
+        echo -e "${RED}❌  Fatal ERROR:${NC} Could not load environment '$selected_env' from '$(basename "$ENV_JSON_FILE")'."
+        exit 1
+    fi
+
+    eval "$exports"
+}
+
+# --- LOAD CONFIGURATION ---
+select_environment
 
 # --- APPLY DEFAULT VALUES ---
 # If a variable from .env is empty or missing, assign a default value.
@@ -25,12 +105,8 @@ PORT="${DB_PORT:-5432}"                # Default: 5432
 USERNAME="${DB_USERNAME:-postgres}"    # Default: postgres
 DUMP_FOLDER="${DUMP_FOLDER_NAME:-Dump_Files}" # Default: Dump_Files
 
-# --- SCRIPT RELATIVE PATH ---
-# Determine the directory where this script is located (for portability).
-SCRIPT_DIR="$( cd "$( dirname "${BASH_SOURCE[0]}" )" &> /dev/null && pwd )"
-
 # Define the dump folder location (same level as the script)
-DB_DUMP_DIR="$SCRIPT_DIR/$DUMP_FOLDER" 
+DB_DUMP_DIR="$SCRIPT_DIR/$DUMP_FOLDER"
 
 # ==================================
 #         SCRIPT FUNCTIONS
@@ -90,12 +166,12 @@ drop_database() {
     local db_name=$1
     echo -e "${CYAN}⚙️   Attempting to drop database '$db_name'...${NC}"
     local OUTPUT
-    
+  
     # 1. Normal drop attempt
     OUTPUT=$(dropdb --if-exists --host="$HOST" --port="$PORT" --username="$USERNAME" "$db_name" 2>&1)
-
+    
     # 2. Handle error if database is being accessed
-    if echo "$OUTPUT" | grep -q "being accessed by other users"; then
+    if echo "$OUTPUT" | grep -Eq "being accessed by other users|está siendo utilizada por otros usuarios|se está usando"; then
         # Prompt in yellow (YELLOW)
         read -p "$(echo -e "${YELLOW}🔪  Database is in use. Force drop? (y/n): ${NC}")" CONFIRM
         if [[ "$CONFIRM" == "y" || "$CONFIRM" == "Y" ]]; then
@@ -105,6 +181,9 @@ drop_database() {
             echo -e "${RED}❌  Cancelled by user.${NC}"
             exit 1
         fi
+    elif [ $? -ne 0 ]; then
+        echo -e "${RED}❌  Fatal ERROR:${NC} El borrado falló por una razón desconocida. Output del error:\n$OUTPUT"
+        exit 1
     fi
 }
 
@@ -136,14 +215,17 @@ restore_data() {
 # ==================================
 #           MAIN EXECUTION
 # ==================================
-
 # 1. Checks and dump selection
 check_dependencies_and_paths
 select_dump_file # Sets DUMP_PATH and DB_DUMP_NAME
 
 # 2. User input
-# Prompt in cyan (CYAN)
-read -p "$(echo -e "${CYAN}Enter the DATABASE NAME to restore: ${NC}")" DB_NAME
+if [ -n "$DB_NAME" ]; then
+    echo -e "${CYAN}📦  Using database from environment: ${MAGENTA}$DB_NAME${NC}"
+else
+    # Prompt in cyan (CYAN)
+    read -p "$(echo -e "${CYAN}Enter the DATABASE NAME to restore: ${NC}")" DB_NAME
+fi
 
 if [ -z "$DB_NAME" ]; then
     echo -e "${RED}❌  Cancelled. Database name cannot be empty.${NC}"

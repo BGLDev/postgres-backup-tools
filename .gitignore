@@ -1,0 +1,7 @@
+Dump_Files/*
+environments.json
+.pass.json
+*.zip
+.claude
+docs
+

@@ -2,7 +2,7 @@
 
 This repository contains a set of **Bash scripts** designed to automate common **backup (`pg_dump`)** and **restore (`psql`)** tasks for PostgreSQL databases.
 
-The scripts rely on a `.env` configuration file for credentials and the interactive utility **`fzf`** for quick dump file selection.
+The scripts rely on a single **`environments.json`** file to store one or more project configurations, and the interactive utility **`fzf`** for quick dump file selection.
 
 ---
 
@@ -10,7 +10,7 @@ The scripts rely on a `.env` configuration file for credentials and the interact
 
 Make sure you have the following installed on your system before using the scripts:
 
-1. **PostgreSQL Client Utilities:** You need to have PostgreSQL client commands installed (`psql`, `pg_dump`, `dropdb`, `createdb`).
+1. **PostgreSQL Client Utilities:** You need to have PostgreSQL client commands installed (`psql`, `pg_dump`, `dropdb`, `createdb`). If your server runs a newer major version than your installed client, the scripts will tell you exactly which `postgresql-client-<version>` package to install.
 2. **fzf (Fuzzy Finder):** Required for interactive dump selection during restore.
 
    * **Debian/Ubuntu:**
@@ -23,6 +23,7 @@ Make sure you have the following installed on your system before using the scrip
      ```bash
      brew install fzf
      ```
+3. **python3:** Used internally to parse `environments.json`. Present by default on almost every Linux/macOS system.
 
 ---
 
@@ -32,41 +33,45 @@ Minimum project structure:
 
 ```
 .
-├── .env                     # Example configuration file (edit with your own credentials)
-├── restore-pg-backup.sh     # Script to restore a PostgreSQL database
-├── create-pg-backup.sh      # Script to create a PostgreSQL backup
-└── README.md                # This file
+├── environments.json.example  # Template, committed to git — copy it to create your real config
+├── environments.json          # Your real config (gitignored, contains real hosts/users)
+├── restore-pg-backup.sh       # Script to restore a PostgreSQL database
+├── create-pg-backup.sh        # Script to create a PostgreSQL backup
+└── README.md                  # This file
 ```
 
-> 📌 **Note:** The directory where dumps are stored (`Dump_Files/` or the one configured in `.env`) will be created automatically the first time you run a script.
+> 📌 **Note:** The dump directory (`Dump_Files/` by default, or whatever `DUMP_FOLDER_NAME` you set per environment) will be created automatically the first time you run a script.
 
 ---
 
 ## ⚙️ Configuration
 
-Database connection details are managed through the **`.env`** file.
+All connection details live in a single **`environments.json`** file, in the same directory as the scripts. It is **not** committed to git — only `environments.json.example` is, so the repository never carries real hosts, users, or database names.
 
-### **Step 1: Edit the `.env` file**
+### **Step 1: Create your `environments.json` from the example**
 
-The project already includes an example `.env` file. Just modify it with your credentials.
-If a variable is missing or left empty, a default value will be used.
-
-```ini
-# .env
-
-# --- POSTGRESQL CONFIGURATION ---
-# Database server host. Default: localhost
-DB_HOST="localhost"
-
-# PostgreSQL port. Default: 5432
-DB_PORT="5432"
-
-# Username for the connection. Default: postgres
-DB_USERNAME="postgres"
-
-# Directory where dumps will be stored/read. Default: Dump_Files
-DUMP_FOLDER_NAME="Dump_Files"
+```bash
+cp environments.json.example environments.json
 ```
+
+Then edit `environments.json`:
+
+* Remove the `//` comments and the `...` placeholders from the example — they exist only to explain each field and are not valid JSON.
+* Rename the top-level keys (`localHost`, `biolanglobal_dev`, ...) to whatever names you want to see in the selection menu — one object per project/environment.
+* Fill in real values for each field. Double-check the result is valid JSON (matching braces, commas between fields, no trailing comma before a closing `}`).
+
+Supported fields per environment:
+
+| Field | Required | Description |
+|---|---|---|
+| `DB_HOST` | No (default: `localhost`) | Database server host. |
+| `DB_PORT` | No (default: `5432`) | PostgreSQL port. |
+| `DB_USERNAME` | No (default: `postgres`) | Username for the connection. |
+| `DUMP_FOLDER_NAME` | No (default: `Dump_Files`) | Folder where dumps are saved/read for this environment. |
+| `DB_NAME` | No | Database name. If set, the scripts use it directly and skip the "enter database name" prompt. Leave it as `null` (or omit it) to be asked every time — handy for a `localhost` entry you reuse for different databases. |
+| `ALLOW_RESTORE` | No (default: `true`) | Set to `false` to hide this environment from the menu in `restore-pg-backup.sh`. Use it on production environments you never want to overwrite by mistake. It has no effect on `create-pg-backup.sh`. |
+
+The database password is **never** stored in `environments.json` — both scripts always prompt for it interactively (or read it from your `~/.pgpass`), which is how PostgreSQL client tools normally handle credentials.
 
 ### **Step 2: Grant execution permissions**
 
@@ -88,10 +93,10 @@ Run:
 ./create-pg-backup.sh
 ```
 
-* Prompts for the source database name.
-
+* If `environments.json` defines more than one environment, shows a numbered menu to pick one; if there's only one, it's used automatically.
+* Prompts for the source database name — unless `DB_NAME` is already set for the chosen environment.
+* Checks that your local `pg_dump` version is compatible with the server, and picks the matching versioned binary automatically if you have several client versions installed.
 * Ensures the dump folder exists (creates it if missing).
-
 * Generates a uniquely named file in the format:
 
   ```
@@ -114,7 +119,8 @@ Run:
 
 **Execution flow:**
 
-1. **Dump Selection:** Lists available dumps from the folder defined in `.env` using `fzf`.
-2. **Target Database:** Prompts for the target database name.
-3. **Drop & Recreate:** Drops the target database (if it exists) and recreates it.
-4. **Restore:** Loads the selected dump into the target database.
+1. **Environment Selection:** Same menu as above, but only shows environments where `ALLOW_RESTORE` isn't `false`.
+2. **Dump Selection:** Lists available dumps from that environment's dump folder using `fzf`.
+3. **Target Database:** Prompts for the target database name — unless `DB_NAME` is already set for the chosen environment.
+4. **Drop & Recreate:** Drops the target database (if it exists) and recreates it.
+5. **Restore:** Loads the selected dump into the target database.
