@@ -1,0 +1,13 @@
+{
+  "localHost": { // nombre que se vera al ejecutar el script como opcion
+    "DB_HOST": "localhost", // IP o Url de BD
+    "DB_PORT": "5432", // Puerto
+    "DB_USERNAME": "postgres", // nombre de usuarios
+    "DUMP_FOLDER_NAME": "Dump_Files" // carpeta donde se guarda y se carga el dump
+    "DB_NAME": "core",// Nombre de la BD, si lo dejas null te lo preguntara muy util para local host
+    "ALLOW_RESTORE": false // si se puede usar para cargar el dump, recomendado bloquear si es produ
+  },
+  //se pueden añadir mas
+  "biolanglobal_dev": {...},
+  "biolanglobal_prod": {...},
+}
